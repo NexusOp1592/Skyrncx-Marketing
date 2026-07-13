@@ -1,6 +1,0 @@
-node_modules
-dist
-*.log
-server/questboard.db
-server/questboard.db-shm
-server/questboard.db-wal
