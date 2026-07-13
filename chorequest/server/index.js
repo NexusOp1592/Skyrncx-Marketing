@@ -109,13 +109,40 @@ function balanceFor(kidId, subs) {
     .filter((s) => s.kidId === kidId && s.status === "resolved" && !s.cashedOut)
     .reduce((sum, s) => sum + s.finalPoints, 0);
 }
-function availableAt(kidId, chore, subs) {
-  const relevant = subs.filter(
-    (s) => s.kidId === kidId && s.choreId === chore.id && s.status !== "cashout"
+function startOfDay(ts) {
+  const d = new Date(ts);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+// Chores reset at midnight on the Nth calendar day after they were turned in,
+// not N*24 rolling hours from the exact timestamp.
+function nextAvailableAt(turnedInTs, cooldownDays) {
+  return startOfDay(turnedInTs) + cooldownDays * DAY_MS;
+}
+
+// Personal-category chores are tracked per kid (own bed/room/laundry). Every
+// other category is a shared household task: whichever kid claims it first
+// locks it for everyone else until it resets, so nobody gets paid twice.
+function choreLock(kidId, chore, subs) {
+  const scoped = subs.filter(
+    (s) =>
+      s.choreId === chore.id &&
+      s.status !== "cashout" &&
+      (chore.category === "Personal" ? s.kidId === kidId : true)
   );
-  if (!relevant.length) return 0;
-  const lastTs = Math.max(...relevant.map((s) => s.ts));
-  return lastTs + chore.cooldownDays * DAY_MS;
+
+  const pending = scoped.find((s) => s.status === "pending");
+  if (pending) return { type: "pending", kidId: pending.kidId };
+
+  const resolved = scoped.filter((s) => s.status === "resolved");
+  if (!resolved.length) return null;
+  const latest = resolved.reduce((a, b) =>
+    (b.turnedInTs ?? b.ts) > (a.turnedInTs ?? a.ts) ? b : a
+  );
+  const availableAt = nextAvailableAt(latest.turnedInTs ?? latest.ts, chore.cooldownDays);
+  if (availableAt <= Date.now()) return null;
+  return { type: "cooldown", kidId: latest.kidId, availableAt };
 }
 
 function fullState() {
@@ -221,13 +248,9 @@ app.post("/api/turn-in", (req, res) => {
   if (!kid || !chore) return res.status(404).json({ error: "kid or chore not found" });
 
   const subs = getSubs();
-  const alreadyPending = subs.some((s) => s.kidId === kidId && s.choreId === choreId && s.status === "pending");
-  if (alreadyPending) return res.status(409).json({ error: "already pending" });
-
-  const choreApi = choreOut(chore);
-  const cooldownUntil = availableAt(kidId, choreApi, subs);
-  if (cooldownUntil > Date.now()) {
-    return res.status(409).json({ error: "on cooldown", availableAt: cooldownUntil });
+  const lock = choreLock(kidId, choreOut(chore), subs);
+  if (lock) {
+    return res.status(409).json({ error: lock.type === "pending" ? "already pending" : "on cooldown", ...lock });
   }
 
   const now = Date.now();

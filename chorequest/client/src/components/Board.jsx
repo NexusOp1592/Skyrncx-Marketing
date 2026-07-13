@@ -1,4 +1,4 @@
-import { f, CATEGORIES, QUESTS_PER_DAY, daysHitThisWeek, tierFor, balanceFor, pendingFor, availableAt } from '../theme'
+import { f, CATEGORIES, QUESTS_PER_DAY, daysHitThisWeek, tierFor, balanceFor, pendingFor, choreLock } from '../theme'
 import PointsBadge from './PointsBadge'
 
 export default function Board({
@@ -155,14 +155,18 @@ export default function Board({
                 </h3>
                 <div className="grid gap-2 sm:grid-cols-2">
                   {categoryChores.map((chore) => {
-                    const isPending = pendingFor(kid.id, subs).some((p) => p.choreId === chore.id)
-                    const readyAt = availableAt(kid.id, chore, subs)
-                    const onCooldown = !isPending && readyAt > Date.now()
-                    const cooldownLabel = onCooldown
-                      ? chore.cooldownDays > 1
-                        ? `Back ${new Date(readyAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`
-                        : 'Done today'
-                      : null
+                    const lock = choreLock(kid.id, chore, subs)
+                    const isOwnClaim = lock?.kidId === kid.id
+                    const claimantName = lock && !isOwnClaim ? kids.find((k) => k.id === lock.kidId)?.name : null
+
+                    let label = 'Turn In'
+                    if (lock?.type === 'pending') {
+                      label = isOwnClaim ? 'Pending…' : `${claimantName} — pending`
+                    } else if (lock?.type === 'cooldown') {
+                      const dateLabel = new Date(lock.availableAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+                      label = isOwnClaim ? (chore.cooldownDays > 1 ? `Back ${dateLabel}` : 'Done today') : `${claimantName} · back ${dateLabel}`
+                    }
+
                     return (
                       <div
                         key={chore.id}
@@ -181,16 +185,16 @@ export default function Board({
                           </div>
                         </div>
                         <button
-                          disabled={isPending || onCooldown}
+                          disabled={!!lock}
                           onClick={() => turnIn(kid.id, chore)}
                           style={{
-                            background: isPending || onCooldown ? f.panelAlt : f.gold,
-                            color: isPending || onCooldown ? f.textDim : '#1a1a1a',
+                            background: lock ? f.panelAlt : f.gold,
+                            color: lock ? f.textDim : '#1a1a1a',
                             border: `1px solid ${f.line}`,
                           }}
                           className="px-3 py-2 rounded-md text-xs font-bold shrink-0"
                         >
-                          {isPending ? 'Pending…' : onCooldown ? cooldownLabel : 'Turn In'}
+                          {label}
                         </button>
                       </div>
                     )

@@ -82,10 +82,36 @@ export function pendingFor(kidId, subs) {
   return subs.filter((s) => s.kidId === kidId && s.status === 'pending')
 }
 
-export function availableAt(kidId, chore, subs) {
-  const relevant = subs.filter((s) => s.kidId === kidId && s.choreId === chore.id && s.status !== 'cashout')
-  if (!relevant.length) return 0
-  return Math.max(...relevant.map((s) => s.ts)) + chore.cooldownDays * DAY_MS
+function startOfDay(ts) {
+  const d = new Date(ts)
+  d.setHours(0, 0, 0, 0)
+  return d.getTime()
+}
+
+// Chores reset at midnight on the Nth calendar day after they were turned in,
+// not N*24 rolling hours from the exact timestamp.
+export function nextAvailableAt(turnedInTs, cooldownDays) {
+  return startOfDay(turnedInTs) + cooldownDays * DAY_MS
+}
+
+// Personal-category chores (Make bed, Clean your room, Laundry, ...) are tracked
+// per kid — each kid has their own bed/room/laundry. Every other category is a
+// shared household task: whichever kid claims it first locks it for everyone
+// else until it resets, so nobody gets paid twice for one occurrence of it.
+export function choreLock(kidId, chore, subs) {
+  const scoped = subs.filter(
+    (s) => s.choreId === chore.id && s.status !== 'cashout' && (chore.category === 'Personal' ? s.kidId === kidId : true)
+  )
+
+  const pending = scoped.find((s) => s.status === 'pending')
+  if (pending) return { type: 'pending', kidId: pending.kidId }
+
+  const resolved = scoped.filter((s) => s.status === 'resolved')
+  if (!resolved.length) return null
+  const latest = resolved.reduce((a, b) => ((b.turnedInTs ?? b.ts) > (a.turnedInTs ?? a.ts) ? b : a))
+  const availableAt = nextAvailableAt(latest.turnedInTs ?? latest.ts, chore.cooldownDays)
+  if (availableAt <= Date.now()) return null
+  return { type: 'cooldown', kidId: latest.kidId, availableAt }
 }
 
 export { DAY_MS }
